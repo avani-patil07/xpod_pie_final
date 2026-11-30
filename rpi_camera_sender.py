@@ -4,7 +4,7 @@ import cv2
 from picamera2 import Picamera2
 
 # Network configuration
-HOST = "0.0.0.0"  # Listen on all available network interfaces
+HOST = "192.168.16.148"  # Listen on all available network interfaces
 PORT = 8485
 
 # Initialize camera
