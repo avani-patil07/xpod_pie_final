@@ -56,7 +56,7 @@ class Robot:
 # ---------------------------------------------------------------------------
 # Remote control: [x, y, yaw] arrives over UDP from teleop.py on the laptop
 # ---------------------------------------------------------------------------
-TICK = 0.02          # seconds between updates (50 per second)
+TICK = 0.01          # seconds between updates (50 per second)
 CMD_TIMEOUT = 0.5    # no packet for this long -> robot stops (failsafe)
 CMD_SLEW = 3.0       # max change of the command per second (stops the feet jumping)
 
