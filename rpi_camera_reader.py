@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 # Replace with your Raspberry Pi's IP address
-PI_IP = "192.168.16.148"
+PI_IP = "192.168.16.184"
 PORT = 8485
 
 client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
