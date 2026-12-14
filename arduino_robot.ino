@@ -15,18 +15,18 @@ const int LEG_PINS[6][3] = {
 // A commanded angle of 0 moves the servo to this angle instead.
 // Positive = servo is told to go further; negative = less. Fractions are fine.
 const float LEG_OFFSETS[6][3] = {
-  {-2.0, 5.0, 3.0},  // leg 1
+  {-2.0, 5.0, 0.0},  // leg 1
   {4.0, 0.0, 6.0},  // leg 2
   {-2.0, 3.0, 4.0},  // leg 3
-  {-5.0, 8.0, 3.0},  // leg 4
-  {-3.0, 5.0, 7.0},  // leg 5
+  {-5.0, 10.0, 4.0},  // leg 4
+  {-3.0, 8.0, 6.0},  // leg 5
   {-4.0, 7.0, 6.0},  // leg 6
 };
 
 Servo servos[6][3];
 
 // Start-up pose in degrees for J1, J2, J3 (LEG_OFFSETS are added on top)
-const float START_ANGLES[3] = {90.0, 0.0, 0.0};
+const float START_ANGLES[3] = {90.0, 120, 70.0};
 
 void setup() {
   Serial.begin(115200);
