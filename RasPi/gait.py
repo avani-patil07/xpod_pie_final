@@ -13,7 +13,7 @@ from calibration import (
 OFFSET = 60  # how far behind home and how far in front (140 in total)
 LIFT = 60  # how high the arc is
 SWING_FRACTION = 0.4  # share of each cycle spent in the air (50%)
-CYCLE_TIME = 1.0  # how long one full step takes
+CYCLE_TIME = 1.5  # how long one full step takes
 FORWARD = np.array([0.0, 1.0, 0.0])  # positive y is the front of the robot
 
 # where each leg is in the cycle
