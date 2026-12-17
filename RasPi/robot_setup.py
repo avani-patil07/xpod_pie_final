@@ -13,6 +13,8 @@ import kinematics
 from calibration import LENGTHS, thetas_to_servo
 from gait import Gait, CYCLE_TIME
 from wifi_communication import UDPNode
+from imu import IMUReader
+from balance import BalanceController
 
 from backends import *
 
@@ -137,6 +139,132 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
         robot.close()
 
 
+def balance_static(robot):
+    """
+    Static roll/pitch balancing.
+
+    The robot remains in its neutral standing foot configuration.
+    The IMU measures body orientation and the PID generates a
+    corrective desired body orientation.
+    """
+
+    imu = IMUReader()
+    balance = BalanceController()
+
+    imu.start()
+
+    try:
+        # Establish the neutral standing pose.
+        if not robot.set_feet(robot.kin.leg_xyz_home_in_body):
+            raise RuntimeError("Cannot reach home pose")
+
+        print("Robot in neutral standing position.")
+        print("Keep the robot stationary and level.")
+
+        time.sleep(1.0)
+
+        # Establish IMU zero reference.
+        imu.calibrate_level(duration=2.0)
+
+        print("Static balance controller active.")
+        print("Press Ctrl+C to stop.")
+
+        TICK = 0.02  # 50 Hz
+
+        last = time.monotonic()
+        next_tick = last
+
+        last_print = 0.0
+
+        while True:
+
+            now = time.monotonic()
+            dt = now - last
+            last = now
+
+            # ------------------------------------
+            # 1. Read IMU
+            # ------------------------------------
+
+            (
+                roll,
+                pitch,
+                yaw,
+                roll_rate,
+                pitch_rate,
+                age
+            ) = imu.get_orientation()
+
+            # Stop updating if IMU measurements become stale.
+            if age > 0.2:
+                raise RuntimeError(
+                    f"IMU data stale ({age:.2f} seconds)"
+                )
+
+            # ------------------------------------
+            # 2. Calculate desired body orientation
+            # ------------------------------------
+
+            roll_target, pitch_target = balance.update(
+                roll,
+                pitch,
+                roll_rate,
+                pitch_rate,
+                dt
+            )
+
+            # ------------------------------------
+            # 3. Keep feet in their neutral positions
+            # ------------------------------------
+
+            success = robot.set_feet(
+                robot.kin.leg_xyz_home_in_body,
+                rpy=(
+                    roll_target,
+                    pitch_target,
+                    0.0
+                )
+            )
+
+            if not success:
+                print(
+                    "Balance pose rejected - "
+                    "holding previous servo position"
+                )
+
+            # ------------------------------------
+            # 4. Display diagnostic information
+            # ------------------------------------
+
+            if now - last_print >= 0.1:
+
+                print(
+                    f"Measured: "
+                    f"Roll {np.degrees(roll):+6.2f}° | "
+                    f"Pitch {np.degrees(pitch):+6.2f}°  "
+                    f"Target: "
+                    f"Roll {np.degrees(roll_target):+6.2f}° | "
+                    f"Pitch {np.degrees(pitch_target):+6.2f}°",
+                    end="\r"
+                )
+
+                last_print = now
+
+            # ------------------------------------
+            # 5. Maintain 50 Hz loop
+            # ------------------------------------
+
+            next_tick += TICK
+            time.sleep(max(0, next_tick - time.monotonic()))
+
+    except KeyboardInterrupt:
+        print("\nStatic balancing stopped.")
+
+    finally:
+        imu.close()
+        balance.reset()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Hexapod: remote control over UDP (default) or yaw demo")
     parser.add_argument("--port", default="/dev/ttyACM0", help="serial port of the servo controller")
@@ -146,6 +274,7 @@ if __name__ == "__main__":
     parser.add_argument("--ip", default=None, help="where status replies go (default: 127.0.0.1 with --sim, else broadcast)")
     parser.add_argument("--sim", action="store_true", help="no serial port: show the live 3D plot only (local testing)")
     parser.add_argument("--demo", action="store_true", help="original yaw-wobble demo (no serial, prints only)")
+    parser.add_argument("--balance",action="store_true",help="static IMU roll/pitch balancing")
     args = parser.parse_args()
 
     lengths = LENGTHS
@@ -160,9 +289,27 @@ if __name__ == "__main__":
             my_robot.set_pose(roll=0, pitch=0.0, yaw=1/3*np.sin(2*i / 180 * 2 * np.pi))
             # my_robot.set_pose(roll=0, pitch=0.0, yaw=0)
     else:
-        backends = [] if args.sim else [SerialBackend(args.port, args.baud, args.debug)]
+        backends = [] if args.sim else [
+            SerialBackend(args.port, args.baud, args.debug)
+        ]
+
         if args.plot or args.sim:
             backends.append(PlotBackend(limits=[-300, 300]))
-        # for same-machine testing use --ip 127.0.0.1 (--sim does this automatically)
-        reply_ip = args.ip or ("127.0.0.1" if args.sim else "255.255.255.255")
-        drive_from_udp(Robot(my_kinematics, backends=backends), broadcast_ip=reply_ip)
+
+        robot = Robot(my_kinematics, backends=backends)
+
+        if args.balance:
+            try:
+                balance_static(robot)
+            finally:
+                robot.close()
+
+        else:
+            reply_ip = args.ip or (
+                "127.0.0.1" if args.sim else "255.255.255.255"
+            )
+
+            drive_from_udp(
+                robot,
+                broadcast_ip=reply_ip
+            )
