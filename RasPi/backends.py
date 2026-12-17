@@ -11,9 +11,14 @@ class PlotBackend:
 
     # tripod A (legs 1,3,5) and tripod B (legs 2,4,6) get different colours,
     # which makes the gait easy to see
-    LEG_COLORS = {1: "tab:blue", 3: "tab:blue", 5: "tab:blue",
-                  2: "tab:orange", 4: "tab:orange", 6: "tab:orange"}
-
+    LEG_COLORS = {
+        1: "tab:blue",
+        2: "tab:orange",
+        3: "gold",  # or "tab:olive" for a Tableau-style tone
+        4: "tab:purple",
+        5: "tab:red",
+        6: "tab:green",
+    }
     def __init__(self, limits=(-300, 300), pause=0.001):
         self.pause = pause
         plt.ion()
