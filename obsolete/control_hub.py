@@ -1,6 +1,11 @@
+import os
+import sys
+
+# Add the parent directory (project_root) to Python's search path
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import RasPi.wifi_communication as wifi_communication
-import RasPi.controller as controller
+import controller as controller
 import time
 
 if __name__ == "__main__":

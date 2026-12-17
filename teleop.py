@@ -10,8 +10,8 @@ import argparse
 import time
 import pygame
 from controller import controller
-from wifi_communication import UDPNode
-from camera_view import CameraView, CAMERA_PORT, CAMERA_ROTATION_DEG
+from RasPi.wifi_communication import UDPNode
+from RasPi.camera_view import CameraView, CAMERA_PORT, CAMERA_ROTATION_DEG
 
 # 255.255.255.255 reaches every device on the network. If it doesn't (VPN, several adapters),
 # use your subnet's broadcast address (e.g. 192.168.1.255) or the Pi's own IP.

@@ -90,6 +90,9 @@ void ApplyLeg(String piece) {
 
   for (int joint = 0; joint < 3; joint++) {
     if (LEG_PINS[leg - 1][joint] >= 0) {
+      if (joint == 0) {
+        angles[joint] = 180 - angles[joint];
+      }
       WriteAngle(servos[leg - 1][joint], angles[joint] + LEG_OFFSETS[leg - 1][joint]);
     }
   }
