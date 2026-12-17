@@ -12,6 +12,7 @@ import time
 import kinematics
 from calibration import LENGTHS, thetas_to_servo
 from gait import Gait, CYCLE_TIME
+from wave_motion import Wave, WAVE_LEG
 from wifi_communication import UDPNode
 from imu import IMUReader
 from balance import BalanceController
@@ -64,27 +65,42 @@ CMD_SLEW = 3.0       # max change of the command per second (stops the feet jump
 
 
 class CommandLink:
-    """Latest [x, y, yaw] received over UDP, safe to read from the main loop."""
+    """Latest [x, y, yaw] (+ wave button) received over UDP, safe to read from the main loop."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._cmd = np.zeros(3)
         self._stamp = -np.inf
+        self._wave_held = False          # wave button state in the last packet
+        self._wave_request = False       # set on a 0 -> 1 edge, cleared by take_wave_request()
 
     def on_message(self, text, addr):
-        # packets look like "teleop: 0.500,0.000,-0.200" (UDPNode puts the sender name in front)
+        # packets look like "teleop: 0.500,0.000,-0.200,0" (UDPNode puts the sender name in front);
+        # the 4th field (wave button) is optional so an older teleop still works
         try:
-            x, y, yaw = (float(v) for v in text.split(":", 1)[1].split(","))
+            values = [float(v) for v in text.split(":", 1)[1].split(",")]
         except (IndexError, ValueError):
             return                       # ignore anything that isn't a command
+        if len(values) not in (3, 4):
+            return
+        wave = len(values) == 4 and values[3] > 0.5
         with self._lock:
-            self._cmd = np.array([x, y, yaw])
+            self._cmd = np.array(values[:3])
             self._stamp = time.monotonic()
+            if wave and not self._wave_held:
+                self._wave_request = True
+            self._wave_held = wave
 
     def latest(self):
         """(command, seconds since it arrived)"""
         with self._lock:
             return self._cmd.copy(), time.monotonic() - self._stamp
+
+    def take_wave_request(self):
+        """True once per wave button press; also used to throw away presses made mid-wave."""
+        with self._lock:
+            requested, self._wave_request = self._wave_request, False
+            return requested
 
 
 def controller_to_body(cmd):
@@ -99,9 +115,17 @@ def controller_to_body(cmd):
     return np.array([-y, x, yaw])
 
 
-def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen_port=5001):
-    """Walk the robot from UDP commands until Ctrl+C."""
+def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen_port=5001,
+                   wave_leg=WAVE_LEG):
+    """
+    Walk the robot from UDP commands until Ctrl+C.
+
+    A wave button press runs: "settle" (walking command ramps to zero, feet return home) ->
+    "wave" (timed Wave sequence) -> back to "drive". Outside "drive", every incoming command,
+    including further wave presses, is ignored.
+    """
     gait = Gait(robot.kin)
+    wave = Wave(robot.kin, wave_leg)
     link = CommandLink()
     node = UDPNode(broadcast_ip, send_port, listen_port, "robot", on_message=link.on_message)
     node.start_listening()
@@ -112,6 +136,8 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
 
     cmd = np.zeros(3)            # smoothed command actually driving the gait
     phase = 0.0
+    state = "drive"              # "drive" -> "settle" -> "wave" -> "drive"
+    wave_start = 0.0
     last_warn = 0.0
     last = next_tick = time.monotonic()
     try:
@@ -119,13 +145,35 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
             now = time.monotonic()
             dt, last = now - last, now
 
-            target, age = link.latest()
-            target = np.zeros(3) if age > CMD_TIMEOUT else controller_to_body(target)
-            step = CMD_SLEW * dt
-            cmd = cmd + np.clip(target - cmd, -step, step)
+            if state == "drive" and link.take_wave_request():
+                state = "settle"
+                print("Wave requested - stopping, ignoring input until done")
+                node.broadcast("waving")
 
-            phase = (phase + dt / CYCLE_TIME) % 1.0
-            if not robot.set_feet(gait.walk_feet(phase, cmd)) and now - last_warn > 1.0:
+            if state == "wave":
+                t = now - wave_start
+                feet = wave.feet_at(t)
+                if t >= wave.duration:
+                    state = "drive"
+                    link.take_wave_request()          # drop presses made during the wave
+                    print("Wave done - accepting input")
+                    node.broadcast("wave done")
+            else:
+                target, age = link.latest()
+                if state == "settle" or age > CMD_TIMEOUT:
+                    target = np.zeros(3)              # settle: input ignored, ramp to a stop
+                else:
+                    target = controller_to_body(target)
+                step = CMD_SLEW * dt
+                cmd = cmd + np.clip(target - cmd, -step, step)
+
+                phase = (phase + dt / CYCLE_TIME) % 1.0
+                feet = gait.walk_feet(phase, cmd)     # cmd == 0 gives exactly the home pose
+                if state == "settle" and not cmd.any():
+                    state = "wave"
+                    wave_start = now
+
+            if not robot.set_feet(feet) and now - last_warn > 1.0:
                 last_warn = now
                 print("Pose rejected (unreachable / servo limit) - holding last pose")
                 node.broadcast("pose rejected")
@@ -275,6 +323,8 @@ if __name__ == "__main__":
     parser.add_argument("--sim", action="store_true", help="no serial port: show the live 3D plot only (local testing)")
     parser.add_argument("--demo", action="store_true", help="original yaw-wobble demo (no serial, prints only)")
     parser.add_argument("--balance",action="store_true",help="static IMU roll/pitch balancing")
+    parser.add_argument("--wave-leg", type=int, default=WAVE_LEG, choices=range(1, 7),
+                        help=f"leg that waves on the wave button (default {WAVE_LEG}; 2 = front right, 3 = front left)")
     args = parser.parse_args()
 
     lengths = LENGTHS
@@ -311,5 +361,6 @@ if __name__ == "__main__":
 
             drive_from_udp(
                 robot,
-                broadcast_ip=reply_ip
+                broadcast_ip=reply_ip,
+                wave_leg=args.wave_leg
             )

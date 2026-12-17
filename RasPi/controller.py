@@ -9,6 +9,8 @@ class controller():
     """
     keyboard_associations = {"w":"+x", "a": "+y", "s":"-x", "d":"-y", "q":"+yaw", "e": "-yaw"}
     keyboard_max = 0.5
+    wave_key = "f"          # keyboard key that triggers the wave
+    wave_button = 1         # joystick button index that triggers the wave
 
     def __init__(self, debug=False):
         """
@@ -38,6 +40,14 @@ class controller():
             input = self._get_keyboard()
 
         return input
+
+    def wave_pressed(self):
+        """True while the wave key / button is held (call after get_input, which pumps events)."""
+        if self.mode == "joystick":
+            if self.wave_button >= self.joystick.get_numbuttons():
+                return False
+            return bool(self.joystick.get_button(self.wave_button))
+        return keyboard.is_pressed(self.wave_key)
 
     def _get_joystick(self):
         """Get current inputs from controller"""
