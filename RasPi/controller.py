@@ -11,6 +11,11 @@ class controller():
     keyboard_max = 0.5
     wave_key = "f"          # keyboard key that triggers the wave
     wave_button = 1         # joystick button index that triggers the wave
+    # body pose: the body leans toward the direction held (I = forward, K = back, J = left, L = right)
+    lean_keys = {"forward": "i", "back": "k", "left": "j", "right": "l"}
+    z_keys = {"up": "up", "down": "down"}            # arrow keys raise / lower the body
+    z_buttons = {"up": 2, "down": 3}                 # joystick buttons raise / lower the body
+    lean_hat = 0                                     # joystick D-pad (hat) index used for leaning
 
     def __init__(self, debug=False):
         """
@@ -41,13 +46,33 @@ class controller():
 
         return input
 
+    def _button(self, index):
+        """Joystick button state as 0/1; 0 if the joystick has no such button."""
+        if index >= self.joystick.get_numbuttons():
+            return 0
+        return int(self.joystick.get_button(index))
+
     def wave_pressed(self):
         """True while the wave key / button is held (call after get_input, which pumps events)."""
         if self.mode == "joystick":
-            if self.wave_button >= self.joystick.get_numbuttons():
-                return False
-            return bool(self.joystick.get_button(self.wave_button))
+            return bool(self._button(self.wave_button))
         return keyboard.is_pressed(self.wave_key)
+
+    def get_pose_input(self):
+        """
+        [lean_forward, lean_right, z], each -1, 0 or 1 (call after get_input, which pumps events).
+        lean: the body leans toward the held direction. z: +1 raises the body, -1 lowers it.
+        """
+        if self.mode == "joystick":
+            hx, hy = (0, 0)
+            if self.lean_hat < self.joystick.get_numhats():
+                hx, hy = self.joystick.get_hat(self.lean_hat)   # (right, up), each -1/0/1
+            z = self._button(self.z_buttons["up"]) - self._button(self.z_buttons["down"])
+            return [hy, hx, z]
+        k = lambda name: int(keyboard.is_pressed(name))
+        return [k(self.lean_keys["forward"]) - k(self.lean_keys["back"]),
+                k(self.lean_keys["right"]) - k(self.lean_keys["left"]),
+                k(self.z_keys["up"]) - k(self.z_keys["down"])]
 
     def _get_joystick(self):
         """Get current inputs from controller"""
