@@ -13,6 +13,16 @@ DEFAULT_CAL = [(90, -1, 0),  # J1 hip straight out at 90
 
 CALIBRATION = {leg: list(DEFAULT_CAL) for leg in range(1, 7)}
 
+# Sit-down calibration (sit mode in robot_setup.py). Both values are about the HIP height: the
+# height of the coxa/femur joints (the leg-frame origin) above the ground, in mm. Standing at home
+# it is 275. The legs can lower the hips to about 25 mm with the feet at the home stance.
+# To calibrate: measure the hip height when the body's underside rests on the ground, or start
+# high and lower it run by run with  robot_setup.py --ground-height N  until the body just touches.
+# Too high only means the body stops above the ground; too low means the feet lift off once the
+# body is down, which is harmless on flat ground.
+GROUND_HIP_HEIGHT = 60.0   # hip height at which the body's underside just touches flat ground
+SIT_SETTLE_DEPTH = 10.0    # lower this much further after contact so the body takes the weight
+
 
 def thetas_to_servo(leg_id, thetas, clamp=False):
     """

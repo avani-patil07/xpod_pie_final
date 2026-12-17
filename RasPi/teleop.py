@@ -1,7 +1,8 @@
 """
 Runs on the LAPTOP: reads keyboard / joystick (controller.py) and streams
-[x, y, yaw, wave, lean_forward, lean_right, z] to the Pi over UDP.
-wave is 1 while the wave key / button is held; the Pi starts a wave on the 0 -> 1 edge.
+[x, y, yaw, wave, lean_forward, lean_right, z, sit] to the Pi over UDP.
+wave / sit are 1 while their key / button is held; the Pi acts on the 0 -> 1 edge
+(sit toggles between sitting on the ground and standing).
 lean_forward, lean_right, z are -1/0/1 while the lean / height inputs are held.
 Also shows the Pi camera stream (start rpi_camera_sender.py on the Pi) unless --no-camera.
 """
@@ -44,9 +45,11 @@ def main():
     if ctl.mode == "keyboard":
         print(f"w/s = forward/back, a/d = left/right, q/e = turn left/right, {ctl.wave_key} = wave")
         print("i/k = lean forward/back, j/l = lean left/right, up/down arrows = raise/lower body")
+        print(f"{ctl.sit_key} = sit on the ground / stand up")
     else:
         print(f"joystick button {ctl.wave_button} = wave, D-pad = lean, "
-              f"buttons {ctl.z_buttons['up']}/{ctl.z_buttons['down']} = raise/lower body")
+              f"buttons {ctl.z_buttons['up']}/{ctl.z_buttons['down']} = raise/lower body, "
+              f"button {ctl.sit_button} = sit / stand")
 
     next_tick = time.monotonic()
     try:
@@ -54,7 +57,8 @@ def main():
             x, y, yaw = ctl.get_input()
             wave = int(ctl.wave_pressed())
             lean_fwd, lean_right, z = ctl.get_pose_input()
-            node.broadcast(f"{x:.3f},{y:.3f},{yaw:.3f},{wave},{lean_fwd},{lean_right},{z}")
+            sit = int(ctl.sit_pressed())
+            node.broadcast(f"{x:.3f},{y:.3f},{yaw:.3f},{wave},{lean_fwd},{lean_right},{z},{sit}")
             if camera:
                 camera.show()
             # fixed-rate loop: time spent drawing the camera comes out of the wait, not on top of it
@@ -69,7 +73,7 @@ def main():
         if camera:
             camera.close()
         for _ in range(3):                       # UDP can drop packets: make sure the robot hears "stop"
-            node.broadcast("0.000,0.000,0.000,0,0,0,0")
+            node.broadcast("0.000,0.000,0.000,0,0,0,0,0")
             time.sleep(0.02)
         pygame.quit()
 

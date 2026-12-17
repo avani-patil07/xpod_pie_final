@@ -1,11 +1,14 @@
 import socket
 import struct
+import time
 import cv2
 from picamera2 import Picamera2
 
 # Network configuration
-HOST = "192.168.16.184"  # Listen on all available network interfaces
+HOST = "0.0.0.0"  # Listen on all available network interfaces (works even if the Pi's IP changes)
 PORT = 8485
+MAX_FPS = 20      # cap the frame rate so the camera doesn't starve robot_setup.py of CPU
+JPEG_QUALITY = 80 # 80 balances speed and clarity
 
 # Initialize camera
 picam2 = Picamera2()
@@ -21,29 +24,41 @@ server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server_socket.bind((HOST, PORT))
 server_socket.listen(1)
 
-print(f"Waiting for client connection on port {PORT}...")
-conn, addr = server_socket.accept()
-print(f"Connected to {addr}")
 
-try:
+def stream_to(conn):
+  """Send frames to one viewer until it disconnects."""
+  next_frame = time.monotonic()
   while True:
     # Capture frame from Pi camera
     frame = picam2.capture_array()
 
-    # Compress frame to JPEG (quality 80 balances speed and clarity)
+    # Compress frame to JPEG
     _, encoded_frame = cv2.imencode(
-        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
     )
     data = encoded_frame.tobytes()
 
     # Send frame size (8-byte unsigned long long) followed by the frame bytes
     conn.sendall(struct.pack(">Q", len(data)) + data)
 
-except (BrokenPipeError, ConnectionResetError):
-  print("Client disconnected.")
+    next_frame += 1 / MAX_FPS
+    time.sleep(max(0, next_frame - time.monotonic()))
+
+
+try:
+  # Serve one viewer at a time; when it disconnects, wait for the next one instead of exiting
+  while True:
+    print(f"Waiting for client connection on port {PORT}...")
+    conn, addr = server_socket.accept()
+    print(f"Connected to {addr}")
+    try:
+      stream_to(conn)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+      print("Client disconnected.")
+    finally:
+      conn.close()
 except KeyboardInterrupt:
   print("Stopping stream...")
 finally:
-  conn.close()
   server_socket.close()
   picam2.stop()

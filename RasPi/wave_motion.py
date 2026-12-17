@@ -14,7 +14,7 @@ WAVE_LEG = 2  # default waving leg (2 = front right, 3 = front left)
 
 # raised "arm" pose, kinematic angles in degrees
 RAISE_FEMUR_DEG = 60  # femur up (servo 90 - 60 = 30)
-RAISE_KNEE_DEG = 00  # tibia ends up ~10 deg above horizontal
+RAISE_KNEE_DEG = -2  # tibia ends up ~10 deg above horizontal
 SWING_DEG = 25  # hip (coxa) swing each side of straight out
 
 # timing, seconds
@@ -43,10 +43,15 @@ class Wave:
         self.wave_time = WAVE_COUNT * WAVE_PERIOD
         self.duration = RAISE_TIME + self.wave_time + LOWER_TIME
 
-        # servo angles are linear in the joint angles, so checking the extremes covers every frame
+        # servo angles are linear in the joint angles, so checking the extremes covers every frame.
+        # Also run the pose through FK -> IK, the way Robot.set_feet will: a fully straight knee
+        # (RAISE_KNEE_DEG = 0) is at the edge of reach and rounding makes IK reject it.
         for hip in (-self.swing, self.swing):
-            if thetas_to_servo(leg_id, self.raised + [hip, 0, 0]) is None:
-                raise ValueError("wave pose is outside the servo limits; adjust the RAISE_/SWING_ constants")
+            angles = self.raised + [hip, 0, 0]
+            back = kin.IK(*kin.FK(*angles))
+            if thetas_to_servo(leg_id, angles) is None or back is None or thetas_to_servo(leg_id, back) is None:
+                raise ValueError("wave pose is outside the servo limits or fully stretched; "
+                                 "adjust the RAISE_/SWING_ constants (knee must be bent at least ~1 deg)")
 
     def leg_angles(self, t):
         """joint angles (radians) of the waving leg at time t"""

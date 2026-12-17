@@ -11,6 +11,8 @@ class controller():
     keyboard_max = 0.5
     wave_key = "f"          # keyboard key that triggers the wave
     wave_button = 1         # joystick button index that triggers the wave
+    sit_key = "r"           # keyboard key that sits down on the ground / stands back up
+    sit_button = 0          # joystick button index for the same
     # body pose: the body leans toward the direction held (I = forward, K = back, J = left, L = right)
     lean_keys = {"forward": "i", "back": "k", "left": "j", "right": "l"}
     z_keys = {"up": "up", "down": "down"}            # arrow keys raise / lower the body
@@ -57,6 +59,12 @@ class controller():
         if self.mode == "joystick":
             return bool(self._button(self.wave_button))
         return keyboard.is_pressed(self.wave_key)
+
+    def sit_pressed(self):
+        """True while the sit key / button is held (call after get_input, which pumps events)."""
+        if self.mode == "joystick":
+            return bool(self._button(self.sit_button))
+        return keyboard.is_pressed(self.sit_key)
 
     def get_pose_input(self):
         """

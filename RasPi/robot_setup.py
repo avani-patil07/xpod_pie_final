@@ -10,8 +10,8 @@ import argparse
 import threading
 import time
 import kinematics
-from calibration import LENGTHS, thetas_to_servo
-from gait import Gait, CYCLE_TIME
+from calibration import LENGTHS, thetas_to_servo, GROUND_HIP_HEIGHT, SIT_SETTLE_DEPTH
+from gait import Gait, CYCLE_TIME, smoothen
 from wave_motion import Wave, WAVE_LEG
 from wifi_communication import UDPNode
 from imu import IMUReader
@@ -70,50 +70,63 @@ Z_RATE = 60.0                    # body height change per second while a height 
 Z_MIN, Z_MAX = -120.0, 40.0      # body height range relative to home, mm (+ = up)
 POSE_RATES = np.array([LEAN_RATE, LEAN_RATE, Z_RATE])
 
+# sit mode: body lowered onto the ground (heights are calibrated in calibration.py)
+SIT_SLOW_ZONE = 30.0             # within this many mm above ground contact, move slowly
+SIT_SLOW_RATE = 15.0             # mm per second near the ground (lowering and lifting off)
+
 
 class CommandLink:
     """
     Latest teleop packet received over UDP, safe to read from the main loop:
-    [x, y, yaw] walking command, wave button, and [lean_forward, lean_right, z] pose inputs.
+    [x, y, yaw] walking command, [lean_forward, lean_right, z] pose inputs, and the
+    wave / sit buttons (turned into one request per press).
     """
+    BUTTONS = ("wave", "sit")
 
     def __init__(self):
         self._lock = threading.Lock()
         self._cmd = np.zeros(3)
         self._pose_in = np.zeros(3)
         self._stamp = -np.inf
-        self._wave_held = False          # wave button state in the last packet
-        self._wave_request = False       # set on a 0 -> 1 edge, cleared by take_wave_request()
+        self._held = dict.fromkeys(self.BUTTONS, False)      # button state in the last packet
+        self._requests = dict.fromkeys(self.BUTTONS, False)  # set on a 0 -> 1 edge
 
     def on_message(self, text, addr):
-        # packets look like "teleop: x,y,yaw,wave,lean_fwd,lean_right,z" (UDPNode puts the sender
-        # name in front). Older teleops send only "x,y,yaw" or "x,y,yaw,wave"; those still work.
+        # packets look like "teleop: x,y,yaw,wave,lean_fwd,lean_right,z,sit" (UDPNode puts the
+        # sender name in front). Shorter packets from older teleops (3, 4 or 7 fields) still work.
         try:
             values = [float(v) for v in text.split(":", 1)[1].split(",")]
         except (IndexError, ValueError):
             return                       # ignore anything that isn't a command
-        if len(values) not in (3, 4, 7):
+        if len(values) not in (3, 4, 7, 8):
             return
-        wave = len(values) >= 4 and values[3] > 0.5
-        pose_in = values[4:7] if len(values) == 7 else [0.0, 0.0, 0.0]
+        buttons = {"wave": len(values) >= 4 and values[3] > 0.5,
+                   "sit": len(values) >= 8 and values[7] > 0.5}
+        pose_in = values[4:7] if len(values) >= 7 else [0.0, 0.0, 0.0]
         with self._lock:
             self._cmd = np.array(values[:3])
             self._pose_in = np.clip(pose_in, -1, 1)
             self._stamp = time.monotonic()
-            if wave and not self._wave_held:
-                self._wave_request = True
-            self._wave_held = wave
+            for name, pressed in buttons.items():
+                if pressed and not self._held[name]:
+                    self._requests[name] = True
+                self._held[name] = pressed
 
     def latest(self):
         """(walking command, pose inputs, seconds since they arrived)"""
         with self._lock:
             return self._cmd.copy(), self._pose_in.copy(), time.monotonic() - self._stamp
 
-    def take_wave_request(self):
-        """True once per wave button press; also used to throw away presses made mid-wave."""
+    def take_request(self, name):
+        """True once per press of button `name`."""
         with self._lock:
-            requested, self._wave_request = self._wave_request, False
+            requested, self._requests[name] = self._requests[name], False
             return requested
+
+    def clear_requests(self):
+        """Throw away every press made so far (used when a no-input phase ends)."""
+        with self._lock:
+            self._requests = dict.fromkeys(self.BUTTONS, False)
 
 
 def controller_to_body(cmd):
@@ -138,15 +151,43 @@ def pose_to_rpy_xyz(pose):
     return (-lean_fwd, lean_right, 0.0), (0.0, 0.0, z)
 
 
+def pose_reachable(kin, feet_body, pose):
+    """True if Robot.set_feet would accept these feet with this body pose."""
+    angles = kin.IK_array(kin.feet_body_to_leg(feet_body, *pose_to_rpy_xyz(pose)))
+    return angles is not None and all(
+        thetas_to_servo(i + 1, a) is not None for i, a in enumerate(angles))
+
+
+def ease_to_home(robot, home_feet, pose, duration=1.0):
+    """Blend from the current feet / body pose to the home stance instead of jumping (used on exit)."""
+    start_feet, start_pose = robot.feet.copy(), np.array(pose, dtype=float)
+    t0 = time.monotonic()
+    while True:
+        u = min((time.monotonic() - t0) / duration, 1.0)
+        s = smoothen(u)
+        robot.set_feet(start_feet + (home_feet - start_feet) * s,
+                       *pose_to_rpy_xyz(start_pose * (1 - s)))
+        if u >= 1.0:
+            return
+        time.sleep(0.02)
+
+
 def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen_port=5001,
-                   wave_leg=WAVE_LEG):
+                   wave_leg=WAVE_LEG, ground_hip_height=GROUND_HIP_HEIGHT,
+                   sit_settle_depth=SIT_SETTLE_DEPTH):
     """
     Walk the robot from UDP commands until Ctrl+C.
 
-    A wave button press runs: "settle" (walking command ramps to zero, feet return home, body
-    eases level at the default height) -> "wave" (timed Wave sequence) -> back to "drive", where
-    the body eases back to the height it had before. Outside "drive", every incoming command,
-    including further wave presses, is ignored.
+    States:
+      drive    normal control (walk, lean, height); wave / sit presses start the modes below
+      stop     walking ramps to zero, feet return home, body levels (to default height for a
+               wave, at the current height for sitting); then -> wave or lowering
+      wave     timed Wave sequence, then -> drive (body eases back to the previous height)
+      lowering body goes down onto the ground, slowly over the last SIT_SLOW_ZONE mm
+      sitting  resting on the ground; a sit press -> rising
+      rising   body lifts off slowly, then rises to the height it had before -> drive
+    Outside "drive" every command is ignored; the only input accepted is a sit press while
+    "sitting". Presses made while busy are thrown away.
 
     Body pose: lean springs back to level when released; height is incremental and stays put.
     If a pose can't be reached, the pose stops at the last reachable value.
@@ -154,6 +195,21 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
     gait = Gait(robot.kin)
     wave = Wave(robot.kin, wave_leg)
     link = CommandLink()
+
+    # sit heights as body z offsets (pose z); the hips are -z_home = 275 mm up at z = 0
+    home_hip_height = -robot.kin.z_home
+    z_contact = ground_hip_height - home_hip_height       # body just touching the ground
+    z_sit = z_contact - sit_settle_depth                   # resting with the weight on the body
+    if not pose_reachable(robot.kin, gait.home_body, [0.0, 0.0, z_sit]):
+        raise ValueError(f"Can't lower the hips to {ground_hip_height - sit_settle_depth:.0f} mm "
+                         f"above ground (servo / reach limit, about 25 mm at the home stance); "
+                         f"raise GROUND_HIP_HEIGHT or reduce SIT_SETTLE_DEPTH")
+
+    def ground_step(z, target, dt):
+        """move z toward target; slow within SIT_SLOW_ZONE of the ground"""
+        rate = SIT_SLOW_RATE if z < z_contact + SIT_SLOW_ZONE else Z_RATE
+        return z + float(np.clip(target - z, -rate * dt, rate * dt))
+
     node = UDPNode(broadcast_ip, send_port, listen_port, "robot", on_message=link.on_message)
     node.start_listening()
 
@@ -161,11 +217,16 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
     node.broadcast("ready")
     print(f"Listening for commands on UDP port {listen_port}. Ctrl+C to stop.")
 
+    def announce(text):
+        print(text)
+        node.broadcast(text)
+
     cmd = np.zeros(3)            # smoothed command actually driving the gait
     pose = np.zeros(3)           # smoothed body pose actually applied [lean_fwd, lean_right, z]
-    z_set = 0.0                  # height the user asked for; kept through a wave and restored after
+    z_set = 0.0                  # height the user asked for; kept through wave / sit and restored
     phase = 0.0
-    state = "drive"              # "drive" -> "settle" -> "wave" -> "drive"
+    state = "drive"
+    pending = None               # what "stop" leads to: "wave" or "sit"
     wave_start = 0.0
     last_warn = 0.0
     last = next_tick = time.monotonic()
@@ -174,19 +235,38 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
             now = time.monotonic()
             dt, last = now - last, now
 
-            if state == "drive" and link.take_wave_request():
-                state = "settle"
-                print("Wave requested - stopping, ignoring input until done")
-                node.broadcast("waving")
+            if state == "drive":
+                if link.take_request("wave"):
+                    state, pending = "stop", "wave"
+                    announce("waving - input ignored until done")
+                elif link.take_request("sit"):
+                    state, pending = "stop", "sit"
+                    announce("sitting down - input ignored")
+            elif state == "sitting" and link.take_request("sit"):
+                state = "rising"
+                announce("standing up - input ignored until done")
 
             if state == "wave":                       # body is level at default height here
                 t = now - wave_start
                 ok = robot.set_feet(wave.feet_at(t))
                 if t >= wave.duration:
                     state = "drive"
-                    link.take_wave_request()          # drop presses made during the wave
-                    print("Wave done - accepting input")
-                    node.broadcast("wave done")
+                    link.clear_requests()             # drop presses made during the wave
+                    announce("wave done - accepting input")
+            elif state in ("lowering", "sitting", "rising"):
+                z_target = z_set if state == "rising" else z_sit
+                new_pose = np.array([0.0, 0.0, ground_step(pose[2], z_target, dt)])
+                ok = robot.set_feet(gait.home_body, *pose_to_rpy_xyz(new_pose))
+                if ok:
+                    pose = new_pose
+                if state == "lowering" and pose[2] == z_sit:
+                    state = "sitting"
+                    link.clear_requests()             # a press made while lowering must not stand up
+                    announce("sitting - press sit again to stand up")
+                elif state == "rising" and pose[2] == z_set:
+                    state = "drive"
+                    link.clear_requests()
+                    announce("standing - accepting input")
             else:
                 cmd_in, pose_in, age = link.latest()
                 live = state == "drive" and age <= CMD_TIMEOUT
@@ -197,10 +277,11 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
                 if live:
                     z_set = float(np.clip(z_set + pose_in[2] * Z_RATE * dt, Z_MIN, Z_MAX))
                     pose_target = np.array([pose_in[0] * LEAN_MAX, pose_in[1] * LEAN_MAX, z_set])
-                elif state == "settle":
+                elif state == "stop" and pending == "wave":
                     pose_target = np.zeros(3)         # level at default height for the wave
                 else:
-                    pose_target = np.array([0.0, 0.0, z_set])   # link lost: level out, keep height
+                    # sitting prep or link lost: level out, keep the height
+                    pose_target = np.array([0.0, 0.0, z_set])
                 pose_step = POSE_RATES * dt
                 new_pose = pose + np.clip(pose_target - pose, -pose_step, pose_step)
 
@@ -221,9 +302,11 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
                         z_set = new_pose[2]           # don't let the height setpoint run away
                 pose = new_pose
 
-                if state == "settle" and not cmd.any() and not pose.any():
-                    state = "wave"
-                    wave_start = now
+                if state == "stop" and not cmd.any() and (pose == pose_target).all():
+                    if pending == "wave":
+                        state, wave_start = "wave", now
+                    else:
+                        state = "lowering"
 
             if not ok and now - last_warn > 1.0:
                 last_warn = now
@@ -235,7 +318,10 @@ def drive_from_udp(robot, broadcast_ip='255.255.255.255', send_port=5002, listen
     except KeyboardInterrupt:
         pass
     finally:
-        robot.set_feet(gait.home_body)
+        if state in ("lowering", "sitting", "rising"):
+            print("Stopped near the ground - leaving the body where it is")
+        else:
+            ease_to_home(robot, gait.home_body, pose)
         robot.close()
 
 
@@ -377,6 +463,11 @@ if __name__ == "__main__":
     parser.add_argument("--balance",action="store_true",help="static IMU roll/pitch balancing")
     parser.add_argument("--wave-leg", type=int, default=WAVE_LEG, choices=range(1, 7),
                         help=f"leg that waves on the wave button (default {WAVE_LEG}; 2 = front right, 3 = front left)")
+    parser.add_argument("--ground-height", type=float, default=GROUND_HIP_HEIGHT,
+                        help=f"sit mode: hip height above ground (mm) at which the body touches the ground "
+                             f"(default {GROUND_HIP_HEIGHT:g}, from calibration.py)")
+    parser.add_argument("--sit-settle", type=float, default=SIT_SETTLE_DEPTH,
+                        help=f"sit mode: mm to lower past ground contact (default {SIT_SETTLE_DEPTH:g})")
     args = parser.parse_args()
 
     lengths = LENGTHS
@@ -414,5 +505,7 @@ if __name__ == "__main__":
             drive_from_udp(
                 robot,
                 broadcast_ip=reply_ip,
-                wave_leg=args.wave_leg
+                wave_leg=args.wave_leg,
+                ground_hip_height=args.ground_height,
+                sit_settle_depth=args.sit_settle
             )
