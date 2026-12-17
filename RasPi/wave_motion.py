@@ -14,7 +14,7 @@ WAVE_LEG = 2  # default waving leg (2 = front right, 3 = front left)
 
 # raised "arm" pose, kinematic angles in degrees
 RAISE_FEMUR_DEG = 60  # femur up (servo 90 - 60 = 30)
-RAISE_KNEE_DEG = -50  # tibia ends up ~10 deg above horizontal
+RAISE_KNEE_DEG = 00  # tibia ends up ~10 deg above horizontal
 SWING_DEG = 25  # hip (coxa) swing each side of straight out
 
 # timing, seconds
