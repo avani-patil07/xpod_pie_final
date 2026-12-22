@@ -37,7 +37,7 @@ class Kinematics:
         """
         Default pose at rest ("home" position)
         """
-        self.x_home = 180
+        self.x_home = 220
         self.y_home = 0
         self.z_home = -275
 
